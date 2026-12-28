@@ -1,1 +1,57 @@
 
+
+name: Convert MP4 to HLS
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'input/**'
+
+permissions:
+  contents: write
+
+jobs:
+  convert:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
+      - name: Convert to HLS
+        run: |
+          mkdir -p output
+          ffmpeg -y -i input/promo.mp4 \
+          -filter_complex \
+          "[0:v]split=3[v1][v2][v3]; \
+          [v1]scale=1280:720[a]; \
+          [v2]scale=854:480[b]; \
+          [v3]scale=640:360[c]" \
+          -map "[a]" -map 0:a:0 \
+          -map "[b]" -map 0:a:0 \
+          -map "[c]" -map 0:a:0 \
+          -c:v libx264 -preset veryfast \
+          -c:a aac -b:a 96k \
+          -b:v:0 850k -b:v:1 450k -b:v:2 250k \
+          -g 50 -sc_threshold 0 \
+          -f hls -hls_time 2 \
+          -hls_playlist_type vod \
+          -hls_flags independent_segments \
+          -master_pl_name master.m3u8 \
+          -var_stream_map "v:0,a:0,name=720p v:1,a:1,name=480p v:2,a:2,name=360p" \
+          -hls_segment_filename "output/%v_%03d.ts" \
+          "output/%v.m3u8"
+
+      - name: Commit HLS files
+        run: |
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git add output/
+          git commit -m "Generate HLS playlist" || true
+          git push
