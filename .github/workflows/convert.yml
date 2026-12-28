@@ -1,10 +1,12 @@
+
 name: Convert MP4 to HLS
 
-on:
+"on":
   workflow_dispatch:
   push:
     paths:
       - 'input/**'
+      - '.github/workflows/convert.yml'
 
 permissions:
   contents: write
@@ -22,34 +24,56 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ffmpeg
 
-      - name: Convert to HLS
+      - name: Check video
         run: |
+          test -f input/promo.mp4
+          ffprobe -v error -show_format input/promo.mp4
+
+      - name: Convert to HLS
+        shell: bash
+        run: |
+          set -e
           mkdir -p output
-          ffmpeg -y -i input/promo.mp4 \
-          -filter_complex \
-          "[0:v]split=3[v1][v2][v3]; \
-          [v1]scale=1280:720[a]; \
-          [v2]scale=854:480[b]; \
-          [v3]scale=640:360[c]" \
-          -map "[a]" -map 0:a:0 \
-          -map "[b]" -map 0:a:0 \
-          -map "[c]" -map 0:a:0 \
-          -c:v libx264 -preset veryfast \
-          -c:a aac -b:a 96k \
-          -b:v:0 850k -b:v:1 450k -b:v:2 250k \
-          -g 50 -sc_threshold 0 \
-          -f hls -hls_time 2 \
-          -hls_playlist_type vod \
-          -hls_flags independent_segments \
-          -master_pl_name master.m3u8 \
-          -var_stream_map "v:0,a:0,name=720p v:1,a:1,name=480p v:2,a:2,name=360p" \
-          -hls_segment_filename "output/%v_%03d.ts" \
-          "output/%v.m3u8"
+
+          FILTER="[0:v]split=3[v1][v2][v3];[v1]scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2[a];[v2]scale=854:480:force_original_aspect_ratio=decrease,pad=854:480:(ow-iw)/2:(oh-ih)/2[b];[v3]scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2[c]"
+
+          if ffprobe -v error -select_streams a:0 -show_entries stream=index -of csv=p=0 input/promo.mp4 | grep -q .; then
+            ffmpeg -y -i input/promo.mp4 \
+              -filter_complex "$FILTER" \
+              -map "[a]" -map 0:a:0 \
+              -map "[b]" -map 0:a:0 \
+              -map "[c]" -map 0:a:0 \
+              -c:v libx264 -preset veryfast -pix_fmt yuv420p \
+              -c:a aac -b:a 96k \
+              -b:v:0 850k -b:v:1 450k -b:v:2 250k \
+              -g 50 -sc_threshold 0 \
+              -f hls -hls_time 2 \
+              -hls_playlist_type vod \
+              -hls_flags independent_segments \
+              -master_pl_name master.m3u8 \
+              -var_stream_map "v:0,a:0,name=720p v:1,a:1,name=480p v:2,a:2,name=360p" \
+              -hls_segment_filename "output/%v_%03d.ts" \
+              "output/%v.m3u8"
+          else
+            ffmpeg -y -i input/promo.mp4 \
+              -filter_complex "$FILTER" \
+              -map "[a]" -map "[b]" -map "[c]" \
+              -c:v libx264 -preset veryfast -pix_fmt yuv420p \
+              -b:v:0 850k -b:v:1 450k -b:v:2 250k \
+              -g 50 -sc_threshold 0 \
+              -f hls -hls_time 2 \
+              -hls_playlist_type vod \
+              -hls_flags independent_segments \
+              -master_pl_name master.m3u8 \
+              -var_stream_map "v:0,name=720p v:1,name=480p v:2,name=360p" \
+              -hls_segment_filename "output/%v_%03d.ts" \
+              "output/%v.m3u8"
+          fi
 
       - name: Commit HLS files
         run: |
-          git config user.name "github-actions"
-          git config user.email "actions@github.com"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add output/
-          git commit -m "Generate HLS playlist" || true
+          git diff --cached --quiet || git commit -m "Generate HLS files"
           git push
